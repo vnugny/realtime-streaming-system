@@ -1,0 +1,85 @@
+{
+  "title": "NYC Taxi — Real-Time Streaming",
+  "uid": "nyc-taxi-streaming",
+  "refresh": "10s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Trips (last 5 min)",
+      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT sum(trip_count) AS trips FROM streaming.trip_aggregations WHERE window_start >= now() - INTERVAL 5 MINUTE",
+        "format": "table"
+      }]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Avg Fare (last 5 min)",
+      "gridPos": { "x": 4, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT round(avg(avg_fare), 2) AS avg_fare FROM streaming.trip_aggregations WHERE window_start >= now() - INTERVAL 5 MINUTE",
+        "format": "table"
+      }]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active Anomalies (last 15 min)",
+      "gridPos": { "x": 8, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT count() FROM streaming.anomalies WHERE detected_at >= now() - INTERVAL 15 MINUTE",
+        "format": "table"
+      }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Trips per Minute",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT minute, sum(trips) AS trips FROM streaming.live_trips_per_minute WHERE minute >= now() - INTERVAL 1 HOUR GROUP BY minute ORDER BY minute",
+        "format": "time_series"
+      }]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Revenue per 5-min Window",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT window_start AS time, sum(total_fare) AS revenue FROM streaming.trip_aggregations WHERE window_start >= now() - INTERVAL 1 HOUR GROUP BY window_start ORDER BY window_start",
+        "format": "time_series"
+      }]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Top 10 Pickup Zones (last 30 min)",
+      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT location_id, sum(trip_count) AS trips, round(avg(avg_fare), 2) AS avg_fare FROM streaming.trip_aggregations WHERE window_start >= now() - INTERVAL 30 MINUTE GROUP BY location_id ORDER BY trips DESC LIMIT 10",
+        "format": "table"
+      }]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Recent Anomalies",
+      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
+      "datasource": { "uid": "clickhouse-streaming" },
+      "targets": [{
+        "rawSql": "SELECT detected_at, location_id, anomaly_type, round(observed_value, 2) AS observed, round(expected_value, 2) AS expected, severity FROM streaming.anomalies ORDER BY detected_at DESC LIMIT 20",
+        "format": "table"
+      }]
+    }
+  ]
+}

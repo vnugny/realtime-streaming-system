@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install ruff
+      - run: ruff check producer/ streaming/ sink/ tests/
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: pytest tests/ -v --tb=short
+
+  compose-smoke:
+    name: Docker Compose Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Kafka + ClickHouse
+        run: docker compose -f docker/docker-compose.yml up -d kafka clickhouse
+      - name: Wait for ClickHouse
+        run: |
+          for i in $(seq 1 12); do
+            curl -sf http://localhost:8123/ping && echo "ClickHouse ready" && break
+            echo "Waiting... ($i)"; sleep 5
+          done
+      - name: Verify schema applied
+        run: |
+          curl -sf "http://localhost:8123/?query=SELECT+name+FROM+system.tables+WHERE+database='streaming'" \
+            | grep -q trip_aggregations
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down -v
