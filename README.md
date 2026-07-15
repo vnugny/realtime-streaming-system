@@ -27,9 +27,15 @@ data. It runs end-to-end from a clean clone with one command — no cloud accoun
 
 ## Why it exists
 
-- **The problem it solves:** monitoring a fast, unbounded event stream in real
-  time *and* keeping the aggregates correct through restarts — the core
-  challenge of streaming data engineering.
+**The problem it solves.** Operations teams need to know *what's happening right
+now* — where trip demand is surging, where fares are spiking — not read a batch
+report hours later. Batch pipelines answer "what happened yesterday"; a streaming
+pipeline answers "what's happening in the last minute." The hard part is doing
+that at high, bursty event rates while keeping the aggregates **correct when a
+component restarts** — no double-counted trips or revenue. That combination
+(real-time + high-throughput + exactly-once) is the core streaming-data problem
+this project is built around.
+
 - **Why this stack:** each tool does one job well — Kafka buffers and decouples,
   Spark computes windowed stats, ClickHouse serves analytics in milliseconds,
   Grafana visualizes. Together they're the standard modern streaming toolchain.

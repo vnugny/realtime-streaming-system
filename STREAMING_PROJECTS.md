@@ -19,6 +19,23 @@ Both are self-contained: **`git clone` → `make up` → a live dashboard**, no 
 
 ---
 
+## The problem each solves
+
+Both answer the same class of question — **"what is happening *right now*, and is
+anything unusual?"** — which batch pipelines (reporting on yesterday) can't.
+
+- **realtime-streaming-system** — operations teams need live demand and anomaly
+  signals (surging zones, fare spikes), not hours-old reports.
+- **realtime-options-flow** — the signals traders watch for (large block trades,
+  volume surges, put/call skew) are buried in a firehose and only useful within
+  seconds.
+
+The hard part in both: doing this at high, bursty throughput while keeping the
+numbers **correct through restarts** (exactly-once) — the core streaming
+data-engineering problem.
+
+---
+
 ## The big idea (in plain English)
 
 A firehose of events — taxi trips, or options trades — arrives many times per
