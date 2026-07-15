@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).parents[2]))
 
 from pyspark.sql import DataFrame, functions as F
 from pyspark.sql.types import (
-    BooleanType, DoubleType, IntegerType, StringType, StructField, StructType, TimestampType,
+    DoubleType, IntegerType, StringType, StructField, StructType, TimestampType,
 )
 
 from streaming.utils.kafka_utils import read_kafka_stream
@@ -43,33 +43,42 @@ ANOMALY_SCHEMA = StructType([
 ])
 
 
+FARE_SPIKE_MULTIPLIER = 3.0   # window max fare > N× window avg = spike
+MIN_TRIPS_FOR_SPIKE   = 5     # ignore windows too sparse to have a meaningful avg
+
+
 def detect_fare_spikes(df: DataFrame) -> DataFrame:
-    """Flag trips where fare is > 3× the 5-min window average for that zone."""
-    windowed_avg = (
+    """Flag zones whose max fare in a 5-min window exceeds 3× that window's
+    average fare.
+
+    This is a single windowed aggregation per (window, zone) — deliberately
+    NOT a stream-stream join of the raw stream against a streaming average.
+    Structured Streaming does not support joining a stream to a streaming
+    aggregation, so the original join-based approach failed at runtime; folding
+    avg + max into one groupBy is both correct and append-mode compatible (the
+    row is emitted once, when the watermark closes the window).
+    """
+    return (
         df.withWatermark("event_time", "10 minutes")
           .groupBy(
               F.window("event_time", "5 minutes"),
               "pickup_location",
           )
-          .agg(F.avg("fare_amount").alias("zone_avg_fare"))
-    )
-
-    return (
-        df.withWatermark("event_time", "10 minutes")
-          .join(
-              windowed_avg,
-              (df["pickup_location"] == windowed_avg["pickup_location"]) &
-              (df["event_time"] >= windowed_avg["window"]["start"]) &
-              (df["event_time"] < windowed_avg["window"]["end"]),
-              "left",
+          .agg(
+              F.avg("fare_amount").alias("zone_avg_fare"),
+              F.max("fare_amount").alias("zone_max_fare"),
+              F.count("*").alias("trip_count"),
           )
-          .filter(F.col("fare_amount") > F.col("zone_avg_fare") * 3)
+          .filter(
+              (F.col("trip_count") >= MIN_TRIPS_FOR_SPIKE) &
+              (F.col("zone_max_fare") > F.col("zone_avg_fare") * FARE_SPIKE_MULTIPLIER)
+          )
           .select(
               F.col("window.start").alias("window_start"),
-              df["pickup_location"].alias("location_id"),
+              F.col("pickup_location").alias("location_id"),
               F.lit("FARE_SPIKE").alias("anomaly_type"),
-              F.col("fare_amount").alias("observed_value"),
-              F.col("zone_avg_fare").alias("expected_value"),
+              F.col("zone_max_fare").alias("observed_value"),
+              F.round(F.col("zone_avg_fare"), 2).alias("expected_value"),
               F.lit("HIGH").alias("severity"),
               F.current_timestamp().alias("detected_at"),
           )
@@ -130,6 +139,6 @@ def run(kafka_servers: str, checkpoint_path: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--kafka-servers", default="kafka:9092")
-    parser.add_argument("--checkpoint",    default="s3a://checkpoints/anomaly-stream")
+    parser.add_argument("--checkpoint",    default="/tmp/checkpoints/anomaly-stream")
     args = parser.parse_args()
     run(args.kafka_servers, args.checkpoint)
