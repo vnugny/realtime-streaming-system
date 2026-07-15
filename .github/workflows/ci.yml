@@ -68,35 +68,25 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install confluent-kafka==2.5.0
-      - name: Start Kafka + ClickHouse
-        run: docker compose -f docker/docker-compose.yml up -d kafka clickhouse
+      - name: Start Kafka, kafka-init (real topic creation), ClickHouse
+        run: docker compose -f docker/docker-compose.yml up -d kafka kafka-init clickhouse
       - name: Wait for ClickHouse
         run: |
           for i in $(seq 1 24); do
             curl -sf http://localhost:8123/ping && echo "clickhouse ready" && break
             echo "waiting for clickhouse ($i)"; sleep 5
           done
-      - name: Wait for Kafka broker to be ready
+      - name: Gate on kafka-init (exercises the make-up topic-creation path)
         run: |
           COMPOSE="docker compose -f docker/docker-compose.yml"
-          for i in $(seq 1 24); do
-            $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 \
-              && echo "kafka ready" && break
-            echo "waiting for kafka ($i)"; sleep 5
-          done
-      - name: Create topics (explicit, transparent errors)
-        run: |
-          COMPOSE="docker compose -f docker/docker-compose.yml"
-          for spec in nyc-taxi-trips:6 nyc-taxi-anomalies:3 nyc-taxi-trips-dlq:2; do
-            $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 \
-              --create --if-not-exists --topic "${spec%:*}" --partitions "${spec#*:}" --replication-factor 1
-          done
-          echo "--- topics ---"
-          $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list
+          code=$($COMPOSE wait kafka-init)
+          echo "--- kafka-init logs ---"; $COMPOSE logs kafka-init | tail -40
+          echo "kafka-init exit code: $code"
+          test "$code" = "0"
           $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list | grep -q nyc-taxi-trips
       - name: Start the aggregator job and wait for its Spark UI
         run: |
-          docker compose -f docker/docker-compose.yml up -d --no-deps trip-aggregator
+          docker compose -f docker/docker-compose.yml up -d trip-aggregator
           for i in $(seq 1 40); do
             curl -sf http://localhost:8090 >/dev/null 2>&1 && echo "aggregator Spark UI up" && break
             echo "waiting for trip-aggregator ($i)"; sleep 6
@@ -107,9 +97,12 @@ jobs:
         run: sleep 60
       - name: Verify data reached ClickHouse end-to-end
         run: bash scripts/verify_pipeline.sh
-      - name: Dump aggregator logs on failure
+      - name: Dump logs on failure
         if: failure()
-        run: docker compose -f docker/docker-compose.yml logs trip-aggregator | tail -120
+        run: |
+          C="docker compose -f docker/docker-compose.yml"
+          echo "=== kafka-init ==="; $C logs kafka-init | tail -60
+          echo "=== trip-aggregator ==="; $C logs trip-aggregator | tail -120
       - name: Tear down
         if: always()
         run: docker compose -f docker/docker-compose.yml down -v

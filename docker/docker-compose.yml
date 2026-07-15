@@ -50,17 +50,9 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    entrypoint: >
-      /bin/bash -c "
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-          --topic nyc-taxi-trips --partitions 6 --replication-factor 1
-          --config retention.ms=86400000;
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-          --topic nyc-taxi-anomalies --partitions 3 --replication-factor 1;
-        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-          --topic nyc-taxi-trips-dlq --partitions 2 --replication-factor 1;
-        echo 'Topics created.';
-      "
+    volumes:
+      - ./create-topics.sh:/create-topics.sh:ro
+    entrypoint: ["/bin/bash", "/create-topics.sh"]
     networks:
       - streaming
 
