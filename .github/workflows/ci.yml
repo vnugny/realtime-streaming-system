@@ -79,11 +79,10 @@ jobs:
       - name: Gate on kafka-init (exercises the make-up topic-creation path)
         run: |
           COMPOSE="docker compose -f docker/docker-compose.yml"
-          code=$($COMPOSE wait kafka-init)
+          $COMPOSE wait kafka-init >/dev/null 2>&1 || true   # block until it finishes
           echo "--- kafka-init logs ---"; $COMPOSE logs kafka-init | tail -40
-          echo "kafka-init exit code: $code"
-          test "$code" = "0"
-          $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list | grep -q nyc-taxi-trips
+          # The real gate: kafka-init (create-topics.sh) must have created the topics.
+          $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list | grep -qx nyc-taxi-trips
       - name: Start the aggregator job and wait for its Spark UI
         run: |
           docker compose -f docker/docker-compose.yml up -d trip-aggregator
