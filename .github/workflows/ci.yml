@@ -49,7 +49,7 @@ jobs:
           done
       - name: Verify schema applied
         run: |
-          tables=$(curl -sf "http://localhost:8123/?query=SELECT+name+FROM+system.tables+WHERE+database='streaming'")
+          tables=$(curl -sf -u default:clickhouse "http://localhost:8123/?query=SELECT+name+FROM+system.tables+WHERE+database='streaming'")
           echo "$tables"
           echo "$tables" | grep -q trip_aggregations
           echo "$tables" | grep -q anomalies
