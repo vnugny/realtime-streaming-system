@@ -49,8 +49,11 @@ jobs:
           done
       - name: Verify schema applied
         run: |
-          curl -sf "http://localhost:8123/?query=SELECT+name+FROM+system.tables+WHERE+database='streaming'" \
-            | grep -q trip_aggregations
+          tables=$(curl -sf "http://localhost:8123/?query=SELECT+name+FROM+system.tables+WHERE+database='streaming'")
+          echo "$tables"
+          echo "$tables" | grep -q trip_aggregations
+          echo "$tables" | grep -q anomalies
+          echo "$tables" | grep -q live_trips_per_minute
       - name: Tear down
         if: always()
         run: docker compose -f docker/docker-compose.yml down -v

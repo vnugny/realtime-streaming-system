@@ -1,4 +1,20 @@
-version: "3.9"
+# Full local stack: Kafka (KRaft) → Spark Structured Streaming jobs → ClickHouse → Grafana.
+#
+# The three streaming jobs run as self-contained Spark applications in local[*]
+# mode (official apache/spark image, code mounted at /app). This deliberately
+# replaces the earlier dependency on a sibling project's `data-platform/spark`
+# image — the repo now stands up end-to-end from a clean clone with `make up`.
+# See docs/decisions/003-per-job-spark-drivers.md.
+
+# Reusable Spark job template (anchored, extended per job below).
+x-spark-job: &spark-job
+  image: apache/spark:3.5.1
+  entrypoint: ["/opt/spark/bin/spark-submit"]
+  working_dir: /app
+  volumes:
+    - ../:/app:ro
+  restart: on-failure
+  networks: [streaming]
 
 services:
   # ─── Kafka (KRaft mode — no ZooKeeper) ──────────────────────────────────────
@@ -18,7 +34,7 @@ services:
       KAFKA_CFG_NUM_PARTITIONS: 6
       KAFKA_CFG_DEFAULT_REPLICATION_FACTOR: 1
     ports:
-      - "9094:9094"   # external access
+      - "9094:9094"   # external access (host producer → kafka)
     volumes:
       - kafka-data:/bitnami/kafka
     healthcheck:
@@ -40,6 +56,8 @@ services:
           --topic nyc-taxi-trips --partitions 6 --replication-factor 1
           --config retention.ms=86400000;
         kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
+          --topic nyc-taxi-anomalies --partitions 3 --replication-factor 1;
+        kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
           --topic nyc-taxi-trips-dlq --partitions 2 --replication-factor 1;
         echo 'Topics created.';
       "
@@ -59,31 +77,6 @@ services:
     networks:
       - streaming
 
-  # ─── Spark (reuse image from data-platform-iac) ───────────────────────────────
-  spark-master:
-    image: data-platform/spark:latest
-    command: /opt/spark/sbin/start-master.sh
-    environment:
-      SPARK_MODE: master
-    ports:
-      - "8090:8080"
-      - "7077:7077"
-    networks:
-      - streaming
-
-  spark-worker:
-    image: data-platform/spark:latest
-    command: /opt/spark/sbin/start-worker.sh spark://spark-master:7077
-    environment:
-      SPARK_MODE: worker
-      SPARK_MASTER_URL: spark://spark-master:7077
-      SPARK_WORKER_MEMORY: 2G
-      SPARK_WORKER_CORES: 2
-    depends_on:
-      - spark-master
-    networks:
-      - streaming
-
   # ─── ClickHouse ───────────────────────────────────────────────────────────────
   clickhouse:
     image: clickhouse/clickhouse-server:24.3
@@ -98,11 +91,80 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       - ./clickhouse-init:/docker-entrypoint-initdb.d
     healthcheck:
-      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
       interval: 10s
       retries: 5
     networks:
       - streaming
+
+  # ─── Streaming job: 5-min windowed aggregations → ClickHouse ──────────────────
+  trip-aggregator:
+    <<: *spark-job
+    command:
+      - "--master"
+      - "local[2]"
+      - "--packages"
+      - "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,com.clickhouse:clickhouse-jdbc:0.6.0,com.clickhouse:clickhouse-http-client:0.6.0,org.apache.httpcomponents.client5:httpclient5:5.2.1"
+      - "--conf"
+      - "spark.jars.ivy=/tmp/.ivy2"
+      - "streaming/jobs/trip_aggregator.py"
+      - "--kafka-servers"
+      - "kafka:9092"
+      - "--checkpoint"
+      - "/tmp/checkpoints/trip-aggregator"
+      - "--clickhouse-url"
+      - "jdbc:clickhouse://clickhouse:8123/streaming"
+    ports:
+      - "8090:4040"   # Spark UI for this driver
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+
+  # ─── Streaming job: anomaly detection → nyc-taxi-anomalies topic ──────────────
+  anomaly-detector:
+    <<: *spark-job
+    command:
+      - "--master"
+      - "local[2]"
+      - "--packages"
+      - "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1"
+      - "--conf"
+      - "spark.jars.ivy=/tmp/.ivy2"
+      - "streaming/jobs/anomaly_stream.py"
+      - "--kafka-servers"
+      - "kafka:9092"
+      - "--checkpoint"
+      - "/tmp/checkpoints/anomaly-stream"
+    ports:
+      - "8091:4040"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  # ─── Streaming job: nyc-taxi-anomalies topic → ClickHouse ─────────────────────
+  anomaly-sink:
+    <<: *spark-job
+    command:
+      - "--master"
+      - "local[2]"
+      - "--packages"
+      - "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.1,com.clickhouse:clickhouse-jdbc:0.6.0,com.clickhouse:clickhouse-http-client:0.6.0,org.apache.httpcomponents.client5:httpclient5:5.2.1"
+      - "--conf"
+      - "spark.jars.ivy=/tmp/.ivy2"
+      - "streaming/jobs/anomaly_sink.py"
+      - "--kafka-servers"
+      - "kafka:9092"
+      - "--checkpoint"
+      - "/tmp/checkpoints/anomaly-sink"
+      - "--clickhouse-url"
+      - "jdbc:clickhouse://clickhouse:8123/streaming"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
 
   # ─── Grafana ─────────────────────────────────────────────────────────────────
   grafana:

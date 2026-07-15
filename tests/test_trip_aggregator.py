@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 
 import pytest
 from pyspark.sql import Row, SparkSession
-from pyspark.sql import functions as F
 from pyspark.sql.types import (
     DoubleType, IntegerType, StringType, StructField, StructType, TimestampType,
 )

@@ -85,7 +85,7 @@ def run(kafka_servers: str, checkpoint_path: str, clickhouse_url: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--kafka-servers",   default="kafka:9092")
-    parser.add_argument("--checkpoint",      default="s3a://checkpoints/trip-aggregator")
+    parser.add_argument("--checkpoint",      default="/tmp/checkpoints/trip-aggregator")
     parser.add_argument("--clickhouse-url",  default="jdbc:clickhouse://clickhouse:8123/streaming")
     args = parser.parse_args()
     run(args.kafka_servers, args.checkpoint, args.clickhouse_url)
