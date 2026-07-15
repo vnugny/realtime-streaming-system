@@ -19,7 +19,7 @@ x-spark-job: &spark-job
 services:
   # ─── Kafka (KRaft mode — no ZooKeeper) ──────────────────────────────────────
   kafka:
-    image: bitnami/kafka:3.6
+    image: bitnamilegacy/kafka:3.6
     environment:
       KAFKA_CFG_NODE_ID: 1
       KAFKA_CFG_PROCESS_ROLES: broker,controller
@@ -46,7 +46,7 @@ services:
 
   # ─── Topic bootstrap ─────────────────────────────────────────────────────────
   kafka-init:
-    image: bitnami/kafka:3.6
+    image: bitnamilegacy/kafka:3.6
     depends_on:
       kafka:
         condition: service_healthy
