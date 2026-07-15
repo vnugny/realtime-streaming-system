@@ -57,3 +57,40 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose -f docker/docker-compose.yml down -v
+
+  integration:
+    name: End-to-End Integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install kafka-python==2.0.2
+      - name: Start stack (kafka + clickhouse + aggregator job)
+        run: docker compose -f docker/docker-compose.yml up -d kafka kafka-init clickhouse trip-aggregator
+      - name: Wait for ClickHouse
+        run: |
+          for i in $(seq 1 24); do
+            curl -sf http://localhost:8123/ping && echo "clickhouse ready" && break
+            echo "waiting for clickhouse ($i)"; sleep 5
+          done
+      - name: Wait for the Spark job to resolve packages and start (Spark UI up)
+        run: |
+          for i in $(seq 1 40); do
+            curl -sf http://localhost:8090 >/dev/null 2>&1 && echo "aggregator Spark UI up" && break
+            echo "waiting for trip-aggregator ($i)"; sleep 6
+          done
+      - name: Produce events (60s @ 200 eps)
+        run: python producer/kafka_producer.py --bootstrap-servers localhost:9094 --events-per-sec 200 --duration 60
+      - name: Wait for windowed aggregations to flush to ClickHouse
+        run: sleep 60
+      - name: Verify data reached ClickHouse end-to-end
+        run: bash scripts/verify_pipeline.sh
+      - name: Dump aggregator logs on failure
+        if: failure()
+        run: docker compose -f docker/docker-compose.yml logs trip-aggregator | tail -120
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker/docker-compose.yml down -v

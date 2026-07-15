@@ -11,11 +11,17 @@ import signal
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from kafka import KafkaProducer
 from kafka.errors import KafkaError
 
-from producer.event_generator import events_per_second, generate_event
+# `python producer/kafka_producer.py` (the documented `make produce`) puts the
+# script's own dir on sys.path, not the repo root — so the `producer` package
+# would not resolve. Add the repo root explicitly.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from producer.event_generator import events_per_second, generate_event  # noqa: E402
 
 TOPIC = "nyc-taxi-trips"
 DLQ_TOPIC = "nyc-taxi-trips-dlq"
@@ -37,25 +43,34 @@ def build_producer(bootstrap_servers: str) -> KafkaProducer:
     )
 
 
-def on_send_error(exc: KafkaError, event: dict, producer: KafkaProducer) -> None:
-    print(f"[producer] ERROR: {exc} — sending to DLQ")
-    try:
-        producer.send(DLQ_TOPIC, value={"error": str(exc), "event": event})
-    except Exception:
-        pass
+def make_errback(payload: dict, producer: KafkaProducer, stats: dict):
+    """kafka-python delivers send failures asynchronously on the record future,
+    not as a synchronous raise — so DLQ routing has to hang off an errback,
+    otherwise a broker-side delivery failure is silently lost."""
+    def _errback(exc: Exception) -> None:
+        stats["errors"] += 1
+        print(f"[producer] delivery failed: {exc} — routing to {DLQ_TOPIC}")
+        try:
+            producer.send(DLQ_TOPIC, value={"error": str(exc), "event": payload})
+        except Exception:
+            pass
+    return _errback
 
 
 def run(bootstrap_servers: str, duration_secs: int | None, target_eps: int | None) -> None:
     producer = build_producer(bootstrap_servers)
-    sent = 0
-    errors = 0
+    stats = {"sent": 0, "errors": 0}
     start = time.monotonic()
+
+    def _report() -> None:
+        elapsed = max(time.monotonic() - start, 1e-9)
+        print(f"[producer] Sent {stats['sent']:,} events in {elapsed:.1f}s "
+              f"({stats['sent']/elapsed:.0f} eps) — {stats['errors']} delivery errors")
 
     def _shutdown(sig, frame):
         producer.flush()
-        elapsed = time.monotonic() - start
-        print(f"\n[producer] Sent {sent:,} events in {elapsed:.1f}s "
-              f"({sent/elapsed:.0f} eps) — {errors} errors")
+        print()
+        _report()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, _shutdown)
@@ -69,19 +84,21 @@ def run(bootstrap_servers: str, duration_secs: int | None, target_eps: int | Non
         interval = 1.0 / eps
 
         event = generate_event()
+        payload = event.to_dict()
         try:
-            producer.send(
+            future = producer.send(
                 TOPIC,
                 key=str(event.pickup_location),   # partition by pickup zone
-                value=event.to_dict(),
+                value=payload,
             )
-            sent += 1
+            future.add_errback(make_errback(payload, producer, stats))
+            stats["sent"] += 1
         except KafkaError as exc:
-            on_send_error(exc, event.to_dict(), producer)
-            errors += 1
+            # Synchronous failures (buffer full, serialization) — route now.
+            make_errback(payload, producer, stats)(exc)
 
-        if sent % 1000 == 0:
-            print(f"[producer] {sent:,} sent  {errors} errors  target={eps} eps")
+        if stats["sent"] % 1000 == 0 and stats["sent"] > 0:
+            print(f"[producer] {stats['sent']:,} sent  {stats['errors']} errors  target={eps} eps")
 
         if duration_secs and (time.monotonic() - start) >= duration_secs:
             break
@@ -89,8 +106,8 @@ def run(bootstrap_servers: str, duration_secs: int | None, target_eps: int | Non
         time.sleep(interval)
 
     producer.flush()
-    elapsed = time.monotonic() - start
-    print(f"[producer] Done. {sent:,} events in {elapsed:.1f}s ({sent/elapsed:.0f} eps)")
+    print("[producer] Done.")
+    _report()
 
 
 if __name__ == "__main__":
