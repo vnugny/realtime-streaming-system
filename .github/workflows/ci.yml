@@ -68,16 +68,28 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install confluent-kafka==2.5.0
-      - name: Start stack (kafka + clickhouse + aggregator job)
-        run: docker compose -f docker/docker-compose.yml up -d kafka kafka-init clickhouse trip-aggregator
+      - name: Start Kafka + ClickHouse
+        run: docker compose -f docker/docker-compose.yml up -d kafka clickhouse
       - name: Wait for ClickHouse
         run: |
           for i in $(seq 1 24); do
             curl -sf http://localhost:8123/ping && echo "clickhouse ready" && break
             echo "waiting for clickhouse ($i)"; sleep 5
           done
-      - name: Wait for the Spark job to resolve packages and start (Spark UI up)
+      - name: Create topics and confirm they exist (gate before producing)
         run: |
+          COMPOSE="docker compose -f docker/docker-compose.yml"
+          $COMPOSE up -d kafka-init
+          for i in $(seq 1 24); do
+            if $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list 2>/dev/null | grep -q nyc-taxi-trips; then
+              echo "topics ready"; break
+            fi
+            echo "waiting for topics ($i)"; sleep 5
+          done
+          $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list | grep -q nyc-taxi-trips
+      - name: Start the aggregator job and wait for its Spark UI
+        run: |
+          docker compose -f docker/docker-compose.yml up -d trip-aggregator
           for i in $(seq 1 40); do
             curl -sf http://localhost:8090 >/dev/null 2>&1 && echo "aggregator Spark UI up" && break
             echo "waiting for trip-aggregator ($i)"; sleep 6

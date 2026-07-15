@@ -18,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from confluent_kafka import Producer
+from confluent_kafka import KafkaException, Producer
 
 # `python producer/kafka_producer.py` (the documented `make produce`) puts the
 # script's own dir on sys.path, not the repo root — so the `producer` package
@@ -100,11 +100,18 @@ def run(bootstrap_servers: str, duration_secs: int | None, target_eps: int | Non
         event = generate_event()
         try:
             _emit(producer, event, delivery_cb)
+            stats["sent"] += 1
         except BufferError:
             # Local queue full — serve delivery callbacks to drain, then retry.
             producer.poll(0.5)
             _emit(producer, event, delivery_cb)
-        stats["sent"] += 1
+            stats["sent"] += 1
+        except KafkaException as exc:
+            # Transient at startup (e.g. topic metadata not yet propagated).
+            # Back off briefly rather than crash the run.
+            print(f"[producer] transient produce error: {exc} — retrying")
+            producer.poll(0.5)
+            continue
 
         producer.poll(0)   # serve queued delivery callbacks
 
