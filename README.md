@@ -5,8 +5,7 @@ ClickHouse → Grafana** — with sub-minute latency and live anomaly detection.
 
 > **Part of a two-project real-time streaming series.** This repo is **Project 01
 > (the foundation)**; its sibling [**realtime-options-flow**](https://github.com/vnugny/realtime-options-flow)
-> applies the same blueprint to a live options market feed. Consolidated
-> overview: **[STREAMING_PROJECTS.md](STREAMING_PROJECTS.md)**.
+> applies the same blueprint to a live options market feed.
 
 ---
 
