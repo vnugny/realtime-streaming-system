@@ -12,12 +12,6 @@ trips** (~200 events/sec at peak), computes rolling per-zone statistics, detects
 anomalies, and drives a **live Grafana dashboard** that stays seconds behind the
 data. It runs end-to-end from a clean clone with one command — no cloud account.
 
-| | **realtime-streaming-system** ◂ this repo | **realtime-options-flow** |
-|---|---|---|
-| Domain | NYC taxi trips | Stock options trading |
-| Data | Simulated (~200 events/sec) | Live Polygon options WebSocket + synthetic |
-| Answers | "Where are trips surging? Any fare spikes?" | "Where's the options money flowing? Any unusual activity?" |
-
 ---
 
 ## Why it exists
