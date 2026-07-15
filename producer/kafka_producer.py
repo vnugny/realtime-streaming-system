@@ -1,6 +1,11 @@
 """
 Kafka producer for NYC Taxi trip event simulation.
 
+Uses confluent-kafka (librdkafka) rather than kafka-python: the exactly-once
+story depends on an idempotent producer, and kafka-python does not implement
+`enable.idempotence`. librdkafka does — and enforces its prerequisites
+(acks=all, retries>0, max.in.flight<=5) automatically.
+
 Usage:
     python producer/kafka_producer.py --bootstrap-servers localhost:9094 --duration 60
     python producer/kafka_producer.py --bootstrap-servers localhost:9094 --events-per-sec 100
@@ -13,8 +18,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from kafka import KafkaProducer
-from kafka.errors import KafkaError
+from confluent_kafka import Producer
 
 # `python producer/kafka_producer.py` (the documented `make produce`) puts the
 # script's own dir on sys.path, not the repo root — so the `producer` package
@@ -27,48 +31,58 @@ TOPIC = "nyc-taxi-trips"
 DLQ_TOPIC = "nyc-taxi-trips-dlq"
 
 
-def build_producer(bootstrap_servers: str) -> KafkaProducer:
-    return KafkaProducer(
-        bootstrap_servers=bootstrap_servers,
-        value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-        key_serializer=lambda k: k.encode("utf-8"),
-        # Exactly-once settings
-        acks="all",
-        enable_idempotence=True,
-        retries=5,
-        max_in_flight_requests_per_connection=1,
-        compression_type="snappy",
-        batch_size=32768,
-        linger_ms=10,
+def build_producer(bootstrap_servers: str) -> Producer:
+    return Producer({
+        "bootstrap.servers": bootstrap_servers,
+        # Exactly-once producer. librdkafka forces acks=all, retries>0 and
+        # max.in.flight<=5 when idempotence is enabled, so no duplicates or
+        # reorders on retry.
+        "enable.idempotence": True,
+        "compression.type": "snappy",
+        "linger.ms": 10,
+        "batch.size": 32768,
+    })
+
+
+def make_delivery_cb(producer: Producer, stats: dict):
+    """Delivery reports arrive asynchronously; route permanent failures to the
+    DLQ so nothing is silently dropped."""
+    def _cb(err, msg) -> None:
+        if err is not None:
+            stats["errors"] += 1
+            print(f"[producer] delivery failed: {err} — routing to {DLQ_TOPIC}")
+            try:
+                producer.produce(DLQ_TOPIC, value=json.dumps({"error": str(err)}).encode("utf-8"))
+            except Exception:
+                pass
+        else:
+            stats["delivered"] += 1
+    return _cb
+
+
+def _emit(producer: Producer, event, on_delivery) -> None:
+    producer.produce(
+        TOPIC,
+        key=str(event.pickup_location),                 # partition by pickup zone
+        value=json.dumps(event.to_dict()).encode("utf-8"),
+        on_delivery=on_delivery,
     )
-
-
-def make_errback(payload: dict, producer: KafkaProducer, stats: dict):
-    """kafka-python delivers send failures asynchronously on the record future,
-    not as a synchronous raise — so DLQ routing has to hang off an errback,
-    otherwise a broker-side delivery failure is silently lost."""
-    def _errback(exc: Exception) -> None:
-        stats["errors"] += 1
-        print(f"[producer] delivery failed: {exc} — routing to {DLQ_TOPIC}")
-        try:
-            producer.send(DLQ_TOPIC, value={"error": str(exc), "event": payload})
-        except Exception:
-            pass
-    return _errback
 
 
 def run(bootstrap_servers: str, duration_secs: int | None, target_eps: int | None) -> None:
     producer = build_producer(bootstrap_servers)
-    stats = {"sent": 0, "errors": 0}
+    stats = {"sent": 0, "delivered": 0, "errors": 0}
     start = time.monotonic()
+    delivery_cb = make_delivery_cb(producer, stats)
 
     def _report() -> None:
         elapsed = max(time.monotonic() - start, 1e-9)
-        print(f"[producer] Sent {stats['sent']:,} events in {elapsed:.1f}s "
-              f"({stats['sent']/elapsed:.0f} eps) — {stats['errors']} delivery errors")
+        print(f"[producer] produced {stats['sent']:,} in {elapsed:.1f}s "
+              f"({stats['sent']/elapsed:.0f} eps) — delivered {stats['delivered']:,}, "
+              f"{stats['errors']} errors")
 
     def _shutdown(sig, frame):
-        producer.flush()
+        producer.flush(10)
         print()
         _report()
         sys.exit(0)
@@ -84,28 +98,25 @@ def run(bootstrap_servers: str, duration_secs: int | None, target_eps: int | Non
         interval = 1.0 / eps
 
         event = generate_event()
-        payload = event.to_dict()
         try:
-            future = producer.send(
-                TOPIC,
-                key=str(event.pickup_location),   # partition by pickup zone
-                value=payload,
-            )
-            future.add_errback(make_errback(payload, producer, stats))
-            stats["sent"] += 1
-        except KafkaError as exc:
-            # Synchronous failures (buffer full, serialization) — route now.
-            make_errback(payload, producer, stats)(exc)
+            _emit(producer, event, delivery_cb)
+        except BufferError:
+            # Local queue full — serve delivery callbacks to drain, then retry.
+            producer.poll(0.5)
+            _emit(producer, event, delivery_cb)
+        stats["sent"] += 1
+
+        producer.poll(0)   # serve queued delivery callbacks
 
         if stats["sent"] % 1000 == 0 and stats["sent"] > 0:
-            print(f"[producer] {stats['sent']:,} sent  {stats['errors']} errors  target={eps} eps")
+            print(f"[producer] {stats['sent']:,} produced  {stats['errors']} errors  target={eps} eps")
 
         if duration_secs and (time.monotonic() - start) >= duration_secs:
             break
 
         time.sleep(interval)
 
-    producer.flush()
+    producer.flush(15)
     print("[producer] Done.")
     _report()
 

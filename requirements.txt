@@ -1,4 +1,4 @@
 pyspark==3.5.1
-kafka-python==2.0.2
+confluent-kafka==2.5.0
 clickhouse-driver==0.2.7
 requests==2.31.0

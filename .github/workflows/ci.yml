@@ -67,7 +67,7 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install kafka-python==2.0.2
+      - run: pip install confluent-kafka==2.5.0
       - name: Start stack (kafka + clickhouse + aggregator job)
         run: docker compose -f docker/docker-compose.yml up -d kafka kafka-init clickhouse trip-aggregator
       - name: Wait for ClickHouse
