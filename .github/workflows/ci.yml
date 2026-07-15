@@ -76,20 +76,27 @@ jobs:
             curl -sf http://localhost:8123/ping && echo "clickhouse ready" && break
             echo "waiting for clickhouse ($i)"; sleep 5
           done
-      - name: Create topics and confirm they exist (gate before producing)
+      - name: Wait for Kafka broker to be ready
         run: |
           COMPOSE="docker compose -f docker/docker-compose.yml"
-          $COMPOSE up -d kafka-init
           for i in $(seq 1 24); do
-            if $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list 2>/dev/null | grep -q nyc-taxi-trips; then
-              echo "topics ready"; break
-            fi
-            echo "waiting for topics ($i)"; sleep 5
+            $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1 \
+              && echo "kafka ready" && break
+            echo "waiting for kafka ($i)"; sleep 5
           done
+      - name: Create topics (explicit, transparent errors)
+        run: |
+          COMPOSE="docker compose -f docker/docker-compose.yml"
+          for spec in nyc-taxi-trips:6 nyc-taxi-anomalies:3 nyc-taxi-trips-dlq:2; do
+            $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 \
+              --create --if-not-exists --topic "${spec%:*}" --partitions "${spec#*:}" --replication-factor 1
+          done
+          echo "--- topics ---"
+          $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list
           $COMPOSE exec -T kafka kafka-topics.sh --bootstrap-server localhost:9092 --list | grep -q nyc-taxi-trips
       - name: Start the aggregator job and wait for its Spark UI
         run: |
-          docker compose -f docker/docker-compose.yml up -d trip-aggregator
+          docker compose -f docker/docker-compose.yml up -d --no-deps trip-aggregator
           for i in $(seq 1 40); do
             curl -sf http://localhost:8090 >/dev/null 2>&1 && echo "aggregator Spark UI up" && break
             echo "waiting for trip-aggregator ($i)"; sleep 6
