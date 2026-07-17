@@ -1,5 +1,7 @@
 # realtime-streaming-system
 
+[![CI](https://github.com/vnugny/realtime-streaming-system/actions/workflows/ci.yml/badge.svg)](https://github.com/vnugny/realtime-streaming-system/actions/workflows/ci.yml)
+
 Real-time NYC Taxi trip-event pipeline — **Kafka → Spark Structured Streaming →
 ClickHouse → Grafana** — with sub-minute latency and live anomaly detection.
 
